@@ -1,0 +1,33 @@
+[package]
+name = "ued_race"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ued_race"
+crate-type = ["cdylib"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+overflow-checks = true
+
+[dependencies.samase_plugin]
+git = "https://github.com/neivv/samase_plugin"
+rev = "c01a88f00b1aaf6286f96940b0f04498cea6c7b7"
+
+# aise 저장소 안의 bw_dat 크레이트: 64비트 리마스터의 Unit / Game 구조체 레이아웃
+[dependencies.bw_dat]
+git = "https://github.com/neivv/aise"
+rev = "da4fed681dc09bda7a21c0051f60cdad98cc7226"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"]

@@ -1,0 +1,26 @@
+스타 리마스터 모드 4 종족 추가 사용법
+
+1. 첫번째로 사마세(Samase)가 압축할 수 있는 아무 폴더를 만듭니다. 예) TestMod(Folder)
+
+2. webui 폴더를 만들고 그 안에 dist 폴더를 만듭니다. 그 다음 또 GameLobbyChatPanel 폴더와 GameLobbyPanel 폴더를 만듭니다.
+
+3.GameLobbyPanel에는 GameLobbyPanel.js(자바스크립트 파일(javascript))을 넣습니다. 이 파일은 스타 리마스터 모드가 테란 기반 4종족을 구현하도록 만듭니다.
+
+4.GameLobbyChatPanel에는 GameLobbyChatPanel.js(자바스크립트 파일(javascript))을 넣습니다. 이 파일은 다른 플레이어의 제 4 종족의 표시가 보이도록 합니다.
+
+5.이후 사마세가 압축할 수 있는 폴더에 다시 rez폴더를 만들어 gluall.xml과 gluall.json을 그 안에 넣습니다.
+
+6.GameLobbyPanel.js에는 "lobbyScreen_UED"라는 키 또는 값이 있습니다. 이 값과 키는 gluall.xml과 gluall.xml를 읽습니다.
+lobbyScreen_UED가 gluall.xml와 gluall.xml에 없다면 GameLobbyPanel.js의 4 종족은 제대로 표시되지 않을 겁니다.
+
+gluall.json에는 {"id":"lobbyScreen_UED","Key":"lobbyScreen_UED","Value":"Example"}
+
+gluall.xml에는     <string>
+        <id>lobbyScreen_UED</id>
+        <value>Umoja</value>
+    </string>
+를 각각 추가해줍니다.
+
+7. 다시 또 사마세가 압축할 수 있는 폴더에 samase 폴더를 만듭니다. 그 폴더 안에 plugins을 메모장을 이용해 열어 "samase/ued_race.dll"적어넣습니다. (주의: 두개의 "를 제거하고 적어넣으세요.)  ued_race.dll와 plugins을 그 폴더 안에 넣습니다.
+
+8.그렇게 되면 4 종족을 사용할 수 있게 됩니다. UED를 선택하면 테란 마커가 생성됩니다.

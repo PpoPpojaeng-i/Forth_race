@@ -1,0 +1,26 @@
+StarCraft Remasterd Mod How to add forth race
+
+1. At first, You make a any folder Samase can pack
+
+2. you make webui folder and make dist folder in this folder, Successively Make GameLobbyChatPanel folder, GameLobbyPanel folder in dist folder
+
+3.put in GameLobbyPanel.js GameLobbyPanel folder, This file can be implemented forth race based Terran
+
+4.put in GameLobbyChatPanel.js GameLobbyPanel.js folder, This file can show on forth race of other players
+
+5.After then, Make rez folder in folder Samase can pack, Put it in gluall.xml and gluall.json
+
+6. GameLobbyPanel.js has "lobbyScreen_UED" key or value, this key or value read inside of gluall.xml and gluall.json
+if  you don't have lobbyScreen_UED in gluall.xml and gluall.json, GameLobbyPanel.js can't show on forth race
+
+at gluall.json {"id":"lobbyScreen_UED","Key":"lobbyScreen_UED","Value":"Example"}
+
+at gluall.xml     <string>
+        <id>lobbyScreen_UED</id>
+        <value>Umoja</value>
+    </string>
+put it in each file
+
+7. Again Make samase folder in folder Samase can pack, Open plugins to Notepad, Write "samase/ued_race.dll" (Warning: Before write, remove two ") and put it in ued_race.dll plugins
+
+8.then you can use forth race, when you select ued, Terran Maker will be created.

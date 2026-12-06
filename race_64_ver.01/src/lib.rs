@@ -23,7 +23,7 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
 use bw_dat::structs::{Game, Player, Unit};
-use samase_plugin::{FuncId, PluginApi};
+use samase_plugin::{FuncId, PluginApi, VarId};
 
 // ---------------------------------------------------------------------------
 // 설정: UED 플레이어에게 게임 시작 시 만들어 줄 유닛
@@ -88,6 +88,9 @@ static UED_PLAYERS: AtomicU32 = AtomicU32::new(0);
 
 static GAME: AtomicUsize = AtomicUsize::new(0);
 static PLAYERS: AtomicUsize = AtomicUsize::new(0);
+/// SC:R 실제 플레이어 색 배열([f32; 4] x N)의 주소.
+/// samase의 read_vars는 init 안에서만 부를 수 있으므로, init 때 주소만 받아 둔다.
+static RGB_COLORS: AtomicUsize = AtomicUsize::new(0);
 static IS_REPLAY: AtomicUsize = AtomicUsize::new(0);
 static FIRST_ACTIVE_UNIT: AtomicUsize = AtomicUsize::new(0);
 static SEND_COMMAND: AtomicUsize = AtomicUsize::new(0);
@@ -213,6 +216,14 @@ pub unsafe extern "C" fn samase_plugin_init(api: *const PluginApi) {
     };
     store_ptr(&GAME, (api.game)());
     store_ptr(&PLAYERS, (api.players)());
+    // 주의: read_vars/load_vars는 init 안에서만 호출 가능 (나중에 부르면 samase panic)
+    match read_var_init(api, VarId::RgbColors) {
+        Some(addr) => {
+            RGB_COLORS.store(addr, Ordering::Relaxed);
+            log::debug!("samase var RgbColors: {:#x}", addr);
+        }
+        None => log::warn!("samase var RgbColors: not available"),
+    }
     store_ptr(&FIRST_ACTIVE_UNIT, (api.first_active_unit)());
     IS_REPLAY.store((api.is_replay)().map(|f| f as usize).unwrap_or(0), Ordering::Relaxed);
     SEND_COMMAND.store((api.send_command)().map(|f| f as usize).unwrap_or(0), Ordering::Relaxed);
@@ -244,15 +255,16 @@ pub unsafe extern "C" fn samase_plugin_init(api: *const PluginApi) {
     let lobby_id = FuncId::LobbyScreenOnWebUiMessage as u16;
     let lobby_ok = lobby_id < api.max_func_id
         && (api.hook_func)(lobby_id, lobby_msg_hook as *const () as usize) != 0;
-    log::info!("hook LobbyScreenOnWebUiMessage: {}", if lobby_ok { "ok" } else { "FAILED" });
+    log::debug!("hook LobbyScreenOnWebUiMessage: {}", if lobby_ok { "ok" } else { "FAILED" });
     if !lobby_ok {
+        log::error!("hook LobbyScreenOnWebUiMessage FAILED: lobby UED selection will not work");
         (api.warn_unsupported_feature)(b"ued_race: lobby UED selection\0".as_ptr());
     }
     // 길이는 엔진이 알고 있으므로 길이 함수는 넘기지 않는다.
     if (api.hook_ingame_command)(PING_CMD as u32, ping_command_hook, None) == 0 {
         fatal(b"ued_race: couldn't hook minimap ping command\0");
     }
-    log::info!("hook ingame command {:#x} (minimap ping): ok", PING_CMD);
+    log::debug!("hook ingame command {:#x} (minimap ping): ok", PING_CMD);
     // 나가기 과정 추적용: 엔진의 원래 처리는 그대로 한다.
     if (api.hook_ingame_command)(LEAVE_GAME_CMD, leave_game_hook, None) == 0 {
         log::warn!("hook leave game command: FAILED");
@@ -260,11 +272,11 @@ pub unsafe extern "C" fn samase_plugin_init(api: *const PluginApi) {
     if (api.hook_step_objects)(frame_hook, 0) == 0 {
         fatal(b"ued_race: couldn't hook step_objects\0");
     }
-    log::info!("hook step_objects: ok");
+    log::debug!("hook step_objects: ok");
     if (api.hook_create_unit)(create_unit_hook) == 0 {
         log::warn!("hook create_unit: FAILED (UED units can't be spawned)");
     } else {
-        log::info!("hook create_unit: ok");
+        log::debug!("hook create_unit: ok");
     }
     log::info!("init done");
 }
@@ -318,7 +330,7 @@ unsafe extern "C" fn lobby_msg_hook(
                     return 0;
                 }
                 "RequestRaceChange" => {
-                    log::info!(
+                    log::debug!(
                         "RequestRaceChange: slot={:?} race={:?}",
                         value.find("id").and_then(|v| v.as_i64()),
                         value.find("race").and_then(|v| v.as_str()),
@@ -501,7 +513,7 @@ unsafe extern "C" fn frame_hook() {
             let x = UED_PING_X.to_le_bytes();
             let cmd: [u8; PING_CMD_LEN as usize] = [PING_CMD, x[0], x[1], target, UED_PING_Y_HIGH];
             send(cmd.as_ptr() as *const c_void, PING_CMD_LEN);
-            log::info!("sent UED command (ping) at frame {} target={:#x}", frame, target);
+            log::debug!("sent UED command (ping) at frame {} target={:#x}", frame, target);
         }
         chat(&format!("sent {} UED command(s)", targets.len()));
         SENT_THIS_GAME.store(true, Ordering::Relaxed);
@@ -521,14 +533,14 @@ unsafe extern "C" fn leave_game_hook(
     unique_player: u32,
     orig: unsafe extern "C" fn(*const u8, u32),
 ) {
-    log::info!(
+    log::debug!(
         "leave game command: player={} unique={} len={} frame={:?} wants_ued={} ued_players={:#x}",
         player, unique_player, len, frame_count(),
         LOCAL_WANTS_UED.load(Ordering::Relaxed),
         UED_PLAYERS.load(Ordering::Relaxed),
     );
     orig(data, len);
-    log::info!("leave game command: engine finished");
+    log::debug!("leave game command: engine finished");
 }
 
 unsafe extern "C" fn ping_command_hook(
@@ -549,7 +561,7 @@ unsafe extern "C" fn ping_command_hook(
     }
     // UED 알림 → 엔진의 핑 처리는 부르지 않는다.
     let cmd = std::slice::from_raw_parts(data, PING_CMD_LEN as usize);
-    log::info!("UED command received: player={} bytes={:02x?} frame={:?}", player, cmd, frame_count());
+    log::debug!("UED command received: player={} bytes={:02x?} frame={:?}", player, cmd, frame_count());
     chat(&format!("command received: player={}", player));
     if player >= 8 {
         log::warn!("command rejected: bad player");
@@ -601,9 +613,57 @@ unsafe fn log_players() {
         } else {
             ((*game).starting_player_types[i], (*game).starting_races[i])
         };
-        log::info!(
+        log::debug!(
             "player {}: id={} storm_id={} type={} race={} team={} name={:?} start_type={} start_race={}",
             i, p.id, p.storm_id as i32, p.player_type, p.race, p.team, name, start_type, start_race
+        );
+        // 진단: 플레이어 색깔이 게임 어디에 남는지 (로비 색과 비교용)
+        if !game.is_null() {
+            let g = &*game;
+            log::debug!(
+                "  color {}: minimap={} palette={:02x?} rgba={:02x?}",
+                i, g.player_minimap_color[i], g.player_color_palette[i], g.scr_init_color_rgba[i]
+            );
+        }
+    }
+    if !game.is_null() {
+        let g = &*game;
+        log::debug!("color pref (16)={:?} color_unk={:?}", g.scr_player_color_preference, g.scr_color_unk);
+    }
+    log_rgb_colors();
+}
+
+/// samase 변수 하나 읽기. **samase_plugin_init 안에서만** 호출할 것.
+/// 배열 변수는 배열 주소가 나온다.
+unsafe fn read_var_init(api: *const PluginApi, var: VarId) -> Option<usize> {
+    let api = &*api;
+    let id = var as u16;
+    let mut state = 0u8;
+    (api.load_vars)(&id, &mut state, 1);
+    if state < 2 {
+        log::warn!("samase var {}: state={} (0=none, 1=old samase)", id, state);
+        return None;
+    }
+    let mut out = 0usize;
+    (api.read_vars)(&id, &mut out, 1);
+    Some(out)
+}
+
+/// 진단: SC:R 실제 플레이어 색 (게임 번호 순서, [f32; 4] RGBA 배열)
+unsafe fn log_rgb_colors() {
+    let addr = RGB_COLORS.load(Ordering::Relaxed);
+    log::debug!("rgb colors: array={:#x}", addr);
+    if addr == 0 || !is_readable(addr, 12 * 16) {
+        log::warn!("rgb colors: array not readable");
+        return;
+    }
+    let arr = addr as *const [f32; 4];
+    for i in 0..12usize {
+        let c = *arr.add(i);
+        let b = |f: f32| (f.clamp(0.0, 1.0) * 255.0).round() as u8;
+        log::debug!(
+            "  rgb {}: #{:02X}{:02X}{:02X} a={:.2} raw={:?}",
+            i, b(c[0]), b(c[1]), b(c[2]), c[3], c
         );
     }
 }
@@ -626,6 +686,54 @@ unsafe fn is_computer(player: u32) -> bool {
     matches!(info, Some((1, _, _)))
 }
 
+/// SC:R 색 번호 -> RGB. 번호는 로비 색 선택 번호(aice 문서와 같음).
+/// 값은 게임 로그(RgbColors)에서 직접 확인한 것. 11(Dark Aqua), 14(Cyan)는 로비에서 못 고름.
+/// 22(기본/랜덤), 23(맵 지정)은 실제 색을 알 수 없으므로 None -> 팀/종족 예비 방식 사용.
+const COLOR_RGB: [Option<[u8; 3]>; 24] = [
+    Some([0xF4, 0x04, 0x04]), // 0 Red
+    Some([0x0C, 0x48, 0xCC]), // 1 Blue
+    Some([0x2C, 0xB4, 0x94]), // 2 Teal
+    Some([0x88, 0x40, 0x9C]), // 3 Purple
+    Some([0xF8, 0x8C, 0x14]), // 4 Orange
+    Some([0x70, 0x30, 0x14]), // 5 Brown
+    Some([0xCC, 0xE0, 0xD0]), // 6 White
+    Some([0xFC, 0xFC, 0x38]), // 7 Yellow
+    Some([0x08, 0x80, 0x08]), // 8 Green
+    Some([0xFC, 0xFC, 0x7C]), // 9 Pale Yellow
+    Some([0xEC, 0xC4, 0xB0]), // 10 Tan
+    None,                     // 11 Dark Aqua (로비 선택 불가)
+    Some([0x74, 0xA4, 0x7C]), // 12 Pale Green
+    Some([0x72, 0x90, 0xB8]), // 13 Bluish Grey
+    None,                     // 14 Cyan (로비 선택 불가)
+    Some([0xFF, 0xC4, 0xE4]), // 15 Pink
+    Some([0x80, 0x80, 0x00]), // 16 Olive
+    Some([0xD2, 0xF5, 0x3C]), // 17 Lime
+    Some([0x00, 0x00, 0x80]), // 18 Navy
+    Some([0xF0, 0x32, 0xE6]), // 19 Magenta
+    Some([0x80, 0x80, 0x80]), // 20 Grey
+    Some([0x3C, 0x3C, 0x3C]), // 21 Black
+    None,                     // 22 Default / Random
+    None,                     // 23 Map specified
+];
+
+fn color_rgb(id: u8) -> Option<[u8; 3]> {
+    COLOR_RGB.get(id as usize).copied().flatten()
+}
+
+/// 게임 플레이어의 실제 색 (RgbColors 배열, 게임 번호 순서)
+unsafe fn player_rgb(player: u32) -> Option<[u8; 3]> {
+    let addr = RGB_COLORS.load(Ordering::Relaxed);
+    if addr == 0 || player >= 8 || !is_readable(addr, 8 * 16) {
+        return None;
+    }
+    let c = *(addr as *const [f32; 4]).add(player as usize);
+    if c[3] <= 0.0 {
+        return None;
+    }
+    let b = |f: f32| (f.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some([b(c[0]), b(c[1]), b(c[2])])
+}
+
 /// 로비 슬롯 비트(COMPUTER_UED) -> UED로 만들 게임 플레이어 번호 목록.
 /// 주의: Game.starting_player_types / starting_races 는 *로비 슬롯 순서*,
 ///       Player 표는 *게임 번호 순서*다 (로그로 확인).
@@ -645,7 +753,7 @@ unsafe fn computer_ued_players(slots: u32) -> Vec<u8> {
         let race = (*game).starting_races[slot];
         let team = COMPUTER_UED_TEAM[slot].load(Ordering::Relaxed);
         let ok = (kind == 1 || kind == 5) && race == 1;
-        log::info!("lobby slot {} wants UED: start_type={} start_race={} team={} -> {}",
+        log::debug!("lobby slot {} wants UED: start_type={} start_race={} team={} -> {}",
             slot, kind, race, team, if ok { "ok" } else { "ignored (not a Terran computer)" });
         if ok {
             wanted.push((slot, team));
@@ -658,23 +766,67 @@ unsafe fn computer_ued_players(slots: u32) -> Vec<u8> {
             _ => None,
         })
         .collect();
-    log::info!("Terran computers in game (player, team): {:?}", candidates);
-    // 3) 팀이 있으면 같은 팀의 테란 컴퓨터부터, 없거나 못 찾으면 아무 테란 컴퓨터
+    log::debug!("Terran computers in game (player, team): {:?}", candidates);
+
+    // 3) 색으로 로비 슬롯 <-> 게임 플레이어를 짝짓는다 (색은 겹치지 않으므로 정확함)
+    //    로비 슬롯의 색 번호(scr_player_color_preference, 슬롯 순서)
+    //    -> RGB (COLOR_RGB 표) -> 같은 RGB를 가진 게임 플레이어 (RgbColors, 게임 번호 순서)
+    let mut slot_of_player: [Option<usize>; 8] = [None; 8];
+    for slot in 0..8usize {
+        let color_id = (*game).scr_player_color_preference[slot];
+        let Some(rgb) = color_rgb(color_id) else { continue };
+        let matches: Vec<u32> = (0..8u32).filter(|&p| player_rgb(p) == Some(rgb)).collect();
+        if let [p] = matches[..] {
+            slot_of_player[p as usize] = Some(slot);
+        }
+    }
+    log::debug!("color match (game player -> lobby slot): {:?}", slot_of_player);
+
     let mut out: Vec<u8> = Vec::new();
-    // 팀이 정해진 슬롯부터 처리해야, 팀 없는 슬롯이 남의 팀 컴퓨터를 먼저 가져가지 않는다.
-    wanted.sort_by_key(|&(_, team)| team == 0);
+    let mut by_fallback: Vec<(usize, u8)> = Vec::new();
     for &(slot, team) in &wanted {
+        let by_color = (0..8u32).find(|&p| slot_of_player[p as usize] == Some(slot));
+        match by_color {
+            Some(p) if candidates.iter().any(|&(c, _)| c == p) => {
+                log::info!("lobby slot {} -> game player {} (by color {})",
+                    slot, p, (*game).scr_player_color_preference[slot]);
+                out.push(p as u8);
+            }
+            Some(p) => {
+                log::warn!("lobby slot {}: color points to player {} but it is not a Terran computer", slot, p);
+                by_fallback.push((slot, team));
+            }
+            None => {
+                log::info!("lobby slot {}: no color match (color id {}) -> team/race fallback",
+                    slot, (*game).scr_player_color_preference[slot]);
+                by_fallback.push((slot, team));
+            }
+        }
+    }
+
+    // 4) 예비: 색으로 못 찾은 슬롯은 예전처럼 팀 + 종족으로.
+    //    단, 색으로 "다른 슬롯"이라고 확인된 플레이어는 후보에서 뺀다.
+    let free = |p: u32, out: &Vec<u8>| {
+        !out.contains(&(p as u8))
+            && match slot_of_player[p as usize] {
+                Some(s) => slots & (1 << s) != 0,
+                None => true,
+            }
+    };
+    // 팀이 정해진 슬롯부터 처리해야, 팀 없는 슬롯이 남의 팀 컴퓨터를 먼저 가져가지 않는다.
+    by_fallback.sort_by_key(|&(_, team)| team == 0);
+    for &(slot, team) in &by_fallback {
         let pick = candidates.iter()
-            .find(|&&(p, t)| team != 0 && t == team && !out.contains(&(p as u8)))
+            .find(|&&(p, t)| team != 0 && t == team && free(p, &out))
             .or_else(|| {
                 if team != 0 {
                     log::warn!("slot {}: no Terran computer on team {} -> falling back to any", slot, team);
                 }
-                candidates.iter().find(|&&(p, _)| !out.contains(&(p as u8)))
+                candidates.iter().find(|&&(p, _)| free(p, &out))
             });
         match pick {
             Some(&(p, t)) => {
-                log::info!("lobby slot {} (team {}) -> game player {} (team {})", slot, team, p, t);
+                log::info!("lobby slot {} (team {}) -> game player {} (team {}) (fallback)", slot, team, p, t);
                 out.push(p as u8);
             }
             None => log::warn!("lobby slot {}: no Terran computer left in game", slot),
@@ -752,7 +904,7 @@ unsafe fn spawn_ued_units(player: u32) {
     let start = (sx0 as i32, sy0 as i32);
     let base = find_own_unit_position(player as u8, BASE_UNIT_ID);
     let (x, y) = base.unwrap_or(start);
-    log::info!(
+    log::debug!(
         "spawn for player {}: base={:?} start_position={:?} -> using ({}, {})",
         player, base, start, x, y
     );
